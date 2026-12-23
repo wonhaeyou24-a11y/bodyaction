@@ -13,6 +13,7 @@ const JUMP_V = 0.45;                    // 점프 속도: 몸통 길이/초
 const JUMP_RISE = 0.08;                 // 최근 0.4초 안에 가장 낮았던 곳에서 몸통 길이의 8% 이상 올라가야
 const DUCK_ON = 0.15, DUCK_OFF = 0.10;  // 숙이기 기준
 const COOLDOWN_MS = 340, STAND_UP_BLOCK_MS = 250, HIST_MS = 400;
+const DUCK_STUCK_MS = 2000, DUCK_STUCK_MAX = 0.40;   // 2초 넘게 가만히 "앉음"이면(최대 몸통 40% 깊이까지) 그게 지금 서 있는 키예요 → 기준선을 새로 잡아요
 
 /** 몸 점(33개)에서 판정에 쓸 값 {y, tl}을 뽑아요. 못 구하면 null. y=어깨 중심 높이, tl=몸통 길이(없으면 null) */
 export function jumpSample(b) {
@@ -37,7 +38,7 @@ export function newJumpState() {
   return {
     base: null, tl: 0, hist: [], lastDuck: -1e9, lastJump: -1e9,
     prevY: null, vUp: 0, upFrames: 0, ducking: false, prevUp: false,
-    stillDuckTime: 0, initFrames: 0
+    stillDuckTime: 0, initFrames: 0, duckSince: 0
   };
 }
 
@@ -77,12 +78,19 @@ export function stepJump(s, sm, dt, now) {
     s.base += dy * Math.min(1, safeDt * 0.8);
   }
 
+  // ⚡ 1-b. 앉기에 갇힘 방지: 카메라 쪽으로 다가오거나 구부정하게 서서 어깨가 기준보다 15% 넘게 내려간 채 가만히 있으면
+  //   예전에는 기준선이 영영 안 따라와서 "계속 앉은 상태"가 되고 점프가 막혔어요. 오래 가만히 있으면 새 기준으로 삼아요.
+  if (s.ducking && isStill && dy < DUCK_STUCK_MAX * tl && s.duckSince && now - s.duckSince > DUCK_STUCK_MS) {
+    s.base += dy * Math.min(1, safeDt * 1.5);
+  }
+
   // ⚡ 2. 앉기(Duck) 상태 판정: 몸이 기준선 근처로 올라오면 해제
   if (s.ducking ? dy > DUCK_OFF * tl : dy > DUCK_ON * tl) {
+    if (!s.ducking) s.duckSince = now;
     s.ducking = true;
     s.lastDuck = now;
   } else {
-    s.ducking = false;
+    s.ducking = false; s.duckSince = 0;
   }
 
   // ⚡ 3. 점프 높이(rise) 및 도약 판정

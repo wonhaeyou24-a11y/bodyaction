@@ -12,7 +12,7 @@ import { ArmVel } from "./armtrack.js?v=20261013_0900";
 import { matchPose, hintFor, needsLegs, pickPose, levelFor, levelConfig, poseScore, anglesOf, lerpAngles, torsoLength, skeletonFromAngles, poseById } from "./poses.js?v=20261017_1400";
 import { drawMascot, drawGhost, drawUserLimbs, easeOutBack } from "./pose-art.js?v=20261013_2245";
 import { bakeToon } from "./costume-toon.js?v=20261013_0900";
-import { jumpSample, newJumpState, stepJump } from "./jump.js?v=20261013_2250";
+import { jumpSample, newJumpState, stepJump } from "./jump.js?v=20261224_1000";
 import { CostumeMotion } from "./costume-physics.js?v=20261013_0900";
 import { CHARACTERS, loadCharacterId, saveCharacterId, characterById, skeletonFromBody, skeletonRetarget } from "./character.js?v=20261013_1500";
 import { skeletonToPx } from "./character.js?v=20261013_1500";
@@ -11261,6 +11261,7 @@ games.crun = {
     this.run = createRun({ rng });
     this.ls = newLaneState();
     this.js = newJumpState();
+    this.jumpBufUntil = 0;
     this.t = 0;
     this.flash = 0;
     this.kp = {};
@@ -11353,6 +11354,9 @@ games.crun = {
         const sm = jumpSample(b); if (sm) { const r = stepJump(this.js, sm, dt, now); bodyJump = r.jump; bodyDuck = r.duck; }
       }
       if (kbOn) { if (this.kbLane != null) lane = this.kbLane; } else { jump = bodyJump; duck = bodyDuck; }
+      // 점프 입력 보관(0.2초): 착지 직전이나 슬라이딩 끝나기 직전에 뛰어도 곧바로 뛰어요 (캐릭터가 공중/앉기 중이면 점프가 그냥 사라지던 문제)
+      if (jump) this.jumpBufUntil = now + 200;
+      if (this.jumpBufUntil > now && !run.air && !run.ducking) { jump = true; this.jumpBufUntil = 0; } else if (run.air || run.ducking) jump = false;
 
       // 터보 이벤트 시 속도 1.35배 가속
       let speedMul = (currentWave === 3 ? 1.1 : currentWave === 2 ? 1.05 : 1);

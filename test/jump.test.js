@@ -122,5 +122,19 @@ t("추적기를 거친 실제 신호: 서 있기·흔들기·걷기·가볍게 �
   const hf = runTracked(20, () => 0, { hipFlicker: true }).length; ok(hf === 0, "골반 깜박임 " + hf);
 });
 
+t("앉기에 갇힘 방지: 카메라 쪽으로 다가와(어깨 25% 아래) 서 있어도 몇 초 뒤엔 앉기가 풀리고 점프가 된다", () => {
+  const f = (tt) => (tt < 3 ? 0 : 0.25 * TL) + jumpAt(9, 0.3 * TL, 0.5)(tt);
+  const r = run(12, f, { noise: 1.5 }); ok(r.jumps.some((x) => x > 9 && x < 9.7), "점프 못함"); ok(!r.jumps.some((x) => x < 8), "다가올 때 점프로 오인");
+});
+t("깊게 앉기(45%)는 오래 있어도 앉기 유지 (기준선 새로 잡기는 얕은 경우만)", () => {
+  const r = run(10, (tt) => (tt > 3 ? 0.45 * TL : 0), { noise: 1 }); ok(r.duckFrames > 6 * FPS, "duck=" + r.duckFrames);
+});
+t("2초 이내의 앉기(슬라이딩)는 끝까지 앉기로 보고, 일어설 때 점프로 오인하지 않음", () => {
+  const r = run(8, (tt) => (tt > 2 && tt < 3.6 ? 0.3 * TL : 0), { noise: 1 }); ok(r.duckFrames > 1.0 * FPS && r.jumps.length === 0, `duck=${r.duckFrames} jumps=${r.jumps.length}`);
+});
+t("3초 넘게 앉았다 일어서도 점프 오인은 최대 1번 (오래 앉은 뒤 일어남)", () => {
+  const r = run(10, (tt) => (tt > 2 && tt < 6 ? 0.25 * TL : 0), { noise: 1 }); ok(r.jumps.length <= 1, "jumps=" + r.jumps.length);
+});
+
 console.log(`점프 판정: ${pass}/${pass + fail} 통과`);
 if (fail) process.exit(1);
