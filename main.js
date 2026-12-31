@@ -7913,6 +7913,13 @@ function setTab(t) {
   try { localStorage.setItem("tab", t); } catch {}
 }
 document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+// 탭 글자의 게임 수는 실제 카드 수로 맞춰요 (예전엔 손으로 적은 숫자라 틀렸어요)
+(() => {
+  const n = (cat) => [...document.querySelectorAll(".modes")].filter((m) => !cat || m.dataset.cat === cat).reduce((a, m) => a + m.querySelectorAll(".card:not(.hidden)").length, 0);
+  const all = n();
+  document.querySelectorAll(".tab").forEach((b) => { const c = b.dataset.tab === "all" ? all : n(b.dataset.tab); if (b.dataset.tab in { all: 1, hand: 1, body: 1 }) b.textContent = b.textContent.replace(/\(\d+\)/, `(${c})`); });
+  TAB_HINT.all = `⭐ ${all}종의 모든 모션 액션 아케이드 파티 게임을 자유롭게 플레이하세요!`;
+})();
 setTab((() => { try { return localStorage.getItem("tab") || "all"; } catch { return "all"; } })());
 
 // ============================================================================
