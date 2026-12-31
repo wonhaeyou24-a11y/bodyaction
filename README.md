@@ -112,3 +112,9 @@ node test/run-all.js              # 아래 묶음을 한 번에 실행 (하나�
 - `vision_bundle.mjs`, `wasm/vision_wasm_internal.*`(MediaPipe tasks-vision 0.10.14), `hand_landmarker.task`, `pose_landmarker_lite.task`를 사이트에 같이 넣었어요(약 23MB). 작업자가 이 파일을 먼저 쓰고, 없거나 실패하면 예전처럼 인터넷(jsdelivr·Google)에서 받아요. 그래서 외부 서버가 느리거나 막혀도 인식이 시작돼요.
 - 서비스 워커는 이 폴더를 "한 번 받으면 저장본 계속 사용"(cache-first)으로 다뤄요. full 몸 모델은 크기 때문에 같이 넣지 않고, 쓰게 될 때 인터넷에서 받아 저장해요.
 - 확인: 게임 화면 stats의 `source`가 `local/local`이면 같이 둔 파일을 쓰는 거예요(`cdn/cdn`이면 인터넷). 예전엔 쓰이지 않던 `assets/music/*.ogg` 4개(약 17MB)는 지웠어요(게임은 mp3만 써요).
+
+## 파일 구조 (게임 나누기, 2026-12)
+- 게임 15개(space, draw, bballoon, bspace, dodge, pose, brick, runner, kungfu, versus, beat, keeper, box, crun, cduel)를 `main.js`에서 `games/<이름>.js`로 옮겼어요. `main.js`는 11,700줄 → 약 8,400줄. 게임 코드는 글자 그대로이고(시험: 옮긴 문장 29개가 원본과 동일), 공유 값은 `K`(main.js 맨 끝에서 만들어 넘겨 주는 연결 통로)로 받아요.
+- 게임 파일 안에서 `K.이름`으로 쓰는 것은 main.js에서 값이 바뀌는 변수(화면 크기 W·H, 점수, 콤보, 소리 상태 등)예요. 읽고 쓰기를 그때그때 main.js의 진짜 변수로 전달해요. 그 외 함수·상수는 파일 맨 위의 `const { … } = K;`로 받아요.
+- 새 게임 파일이 main.js의 새 값을 쓰려면: main.js 맨 끝 `K` 목록에 `get 이름() { return 이름; }`(바뀌는 변수면 `set`도)을 넣고 게임 파일 맨 위 구조분해에 이름을 추가해요.
+- 게임 파일을 고치면 main.js 맨 위 import 주소의 `?v=` 숫자를 올려야 옛 파일이 캐시에서 안 나와요. `balloon`·`ninja`는 아직 main.js 안에 있어요. 변환 도구: `tools/split_games.cjs` (`node --expose-internals`).
