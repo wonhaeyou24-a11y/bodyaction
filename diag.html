@@ -41,7 +41,7 @@
   <div class="card" id="outCard" hidden><b>이 내용을 복사해서 보내 주세요</b><textarea id="out" readonly></textarea><div style="margin-top:8px"><button id="copy">복사</button></div></div>
 </main>
 <script type="module">
-import { createVisionClient } from "./vision-client.js?v=20261018_0900";
+import { createVisionClient } from "./vision-client.js?v=20261231_1020";
 
 window.__diagReady = true;
 const $ = (id) => document.getElementById(id);
@@ -54,9 +54,23 @@ const CONFIGS = [
   { name: "GPU · 원본 크기", cpu: false, s: 1, p: "bitmap" },
   { name: "GPU · 절반 크기", cpu: false, s: 0.5, p: "bitmap" },
   { name: "CPU · 절반 크기", cpu: true, s: 0.5, p: "bitmap" },
-  { name: "GPU · 절반 · 픽셀 방식", cpu: false, s: 0.5, p: "data" },
-  { name: "CPU · 절반 · 픽셀 방식", cpu: true, s: 0.5, p: "data" },
+  // 아래 둘은 "게임 화면처럼 번지는 그림을 계속 그리는 중"에 재요. 위의 같은 방법과 비교하면 게임 화면이 AI 인식을 느리게 하는지 알 수 있어요.
+  { name: "GPU · 원본 크기 + 게임같은 화면 부하", cpu: false, s: 1, p: "bitmap", load: "heavy" },
+  { name: "GPU · 절반 크기 + 게임같은 화면 부하", cpu: false, s: 0.5, p: "bitmap", load: "heavy" },
+  { name: "GPU · 원본 크기 + 가벼운 화면 부하(번짐 없음)", cpu: false, s: 1, p: "bitmap", load: "lite" },
 ];
+/** 게임 화면처럼 GPU를 쓰는 그림(번지는 빛 + 반투명 겹침)을 매 프레임 그려요 */
+let loadOn = false, loadCv = null, loadKind = "heavy";
+function startLoad(kind) {
+  loadKind = kind;
+  if (loadOn) return;
+  if (!loadCv) { loadCv = document.createElement("canvas"); const d = Math.min(devicePixelRatio || 1, 2); loadCv.width = Math.round(innerWidth * d); loadCv.height = Math.round(innerHeight * d); loadCv.style.cssText = "position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none"; document.body.append(loadCv); }
+  loadOn = true; const g = loadCv.getContext("2d"); let k = 0;
+  (function draw() { if (!loadOn) { g.clearRect(0, 0, loadCv.width, loadCv.height); return; } k++; g.fillStyle = "rgba(10,6,30,.25)"; g.fillRect(0, 0, loadCv.width, loadCv.height);
+    for (let i = 0; i < 40; i++) { const x = (Math.sin(k / 37 + i) * 0.5 + 0.5) * loadCv.width, y = (Math.cos(k / 41 + i * 1.7) * 0.5 + 0.5) * loadCv.height; g.shadowBlur = loadKind === "lite" ? 0 : 28; g.shadowColor = "hsl(" + ((i * 29 + k) % 360) + ",100%,60%)"; g.fillStyle = g.shadowColor; g.beginPath(); g.arc(x, y, 26, 0, 7); g.fill(); }
+    g.shadowBlur = 0; requestAnimationFrame(draw); })();
+}
+function stopLoad() { loadOn = false; }
 const SECS = Number(new URLSearchParams(location.search).get("secs")) || 7;   // ?secs=2 처럼 붙이면 짧게 시험
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pct = (a, p) => { const b = [...a].sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(b.length * p))]; };
@@ -81,6 +95,7 @@ $("go").onclick = async () => {
       const ok = await client.ensure(kind, { model: kind === "pose" ? POSE_MODEL : MODEL, options: kind === "pose" ? POSE_OPTIONS : HAND_OPTIONS, cpu: false });
       if (!ok) { log(`${kind} 모델을 불러오지 못했어요`); continue; }
       for (const c of CONFIGS) {
+        c.load ? startLoad(c.load) : stopLoad();
         client.setConfig(kind, c); client.setActive(kind);
         const t0 = performance.now(); while (client.switching && performance.now() - t0 < 20000) await sleep(100);
         await sleep(1200);                                          // 바뀐 직후 준비운동
@@ -91,7 +106,7 @@ $("go").onclick = async () => {
         report.results.push(r); cur = null;
         log(`${kind} · ${c.name}: 초당 ${r.rate}번 · 1번 ${r.inferAvg}ms (느린 10% ${r.inferP90}ms) · 영상→도착 ${r.latAvg}ms · 사람/손 잡힌 결과 ${r.withTarget}/${r.results}`);
       }
-      client.setActive(null);
+      client.setActive(null); stopLoad();
     }
     report.cpuAfter = cpuScore(); $("cpu").textContent += ` → 끝난 뒤 ${report.cpuAfter}ms`;
     // 표

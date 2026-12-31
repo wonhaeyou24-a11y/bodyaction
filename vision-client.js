@@ -13,6 +13,7 @@
 // 모델과 인식 방식은 같아서 결과(정확도)는 거의 같아요. 결과는 이 기기에 기억해서 다음부터는 재지 않고 바로 그 방법으로 시작하고,
 // 주소에 ?retune 을 붙이면 다시 재요. (시험용 ?tune 은 70ms 기준 없이 무조건 재 봐요)
 const TUNE_N = 14, TUNE_WARM = 2, TUNE_SLOW = (typeof location !== "undefined" && location.search.includes("tune")) ? 0 : 70, TUNE_GAIN = 0.8;
+const PREFETCH = !(typeof location !== "undefined" && location.search.includes("noprefetch"));   // 시험용: ?noprefetch 로 "미리 만들어 두기"를 끄고 비교해요
 const TUNE_FORCE = typeof location !== "undefined" && location.search.includes("tune");   // 시험용: 사람이 없어도 잰다
 // 🛡️ 고속 비동기 AI 파이프라인 (기본 활성화):
 // 초저지연 프레임 전송, 센서 캡처 시각(captureTime) 기반 지연 상쇄, 최적 GPU 다운샘플링을 상시 적용합니다.
@@ -42,6 +43,9 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
   let active = null;              // 지금 인식할 종류: "hand" | "pose" | null(멈춤)
   let busy = false, busySince = 0, grab = null, grabCtx = null;
   let lastFrameTime = -1;
+  let bmMs = 0;   // 영상을 비트맵으로 만드는 데 걸리는 시간(이동평균). 화면 그리기가 바쁜 컴퓨터에서만 커져요 → 그럴 때만 미리 만들어 둬요
+  const PREFETCH_BM_MS = 6;
+  let ready = null, prefetching = false;   // 미리 만들어 둔 다음 영상(비트맵): 인식하는 동안 다음 것을 준비해 두면 끝나자마자 바로 보내요
   let pendingCaptureTs = null;    // ⚡ Drop-Oldest: 작업자가 바쁜 동안 도착한 최신 카메라 프레임 시각
   const state = {
     hand: { ready: false, latest: null, fresh: false, delegate: null },
@@ -134,7 +138,9 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
       busy = false;
       // ⚡ 무유휴(Zero-Idle) Drop-Oldest 파이프라인:
       // 추론이 끝난 즉시, 대기 중이던 최신 카메라 프레임이 있으면 지체 없이 바로 워커로 보냅니다 (유휴 시간 0ms)
-      if (pendingCaptureTs !== null && active && state[active].ready) {
+      if (!classic && ready && flushReady()) {
+        // 미리 만들어 둔 영상을 바로 보냈어요 (화면 그리기가 바빠서 영상 만들기가 느린 컴퓨터에서 인식 횟수가 크게 늘어요)
+      } else if (pendingCaptureTs !== null && active && state[active].ready) {
         const nextTs = pendingCaptureTs;
         pendingCaptureTs = null;
         queueMicrotask(() => send(nextTs));
@@ -209,21 +215,45 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
       }
     }, 16);
   }
+  function dropReady() { if (ready) { try { ready.bitmap.close(); } catch { /* 무시 */ } ready = null; } }
+  async function makeBitmap(kind) {
+    const sc = scale[kind], w = Math.max(64, Math.round(video.videoWidth * sc)), h = Math.max(64, Math.round(video.videoHeight * sc)), t0 = performance.now();
+    const bm = sc < 1 ? await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: "low" }) : await createImageBitmap(video);
+    const d = performance.now() - t0; bmMs = bmMs ? bmMs * 0.9 + d * 0.1 : d;
+    return bm;
+  }
+  /** 인식하는 동안 다음 영상을 미리 만들어 둬요 (가장 최근 것 하나만 보관) */
+  async function prefetch(ts) {
+    if (prefetching || !active || !worker || !state[active].ready || video.readyState < 2 || video.videoWidth <= 0) return;
+    prefetching = true; const kind = active;
+    try { const bitmap = await makeBitmap(kind); dropReady(); ready = { bitmap, ts, kind }; } catch { /* 무시 */ }
+    prefetching = false;
+    if (!busy && ready) flushReady();
+  }
+  /** 미리 만든 영상을 인식 작업자에 보내요. 보냈으면 true */
+  function flushReady() {
+    const r = ready; ready = null;
+    if (!r) return false;
+    if (r.kind !== active || !worker || !state[active].ready) { try { r.bitmap.close(); } catch { /* 무시 */ } return false; }
+    busy = true; busySince = performance.now(); sentSeq = frameSeq;
+    const ts = (lastTs = Math.max(r.ts, lastTs + 0.01));
+    worker.postMessage({ type: "detect", kind: r.kind, ts, bitmap: r.bitmap }, [r.bitmap]);
+    return true;
+  }
   async function send(captureTs = null) {
     if (!active || !worker || !state[active].ready || video.readyState < 2) return;
     if (busy) {
       // ⚡ Drop-Oldest: 워커가 바쁜 동안에는 최신 프레임의 캡처 타임스탬프만 업데이트하고 대기
       pendingCaptureTs = captureTs ?? performance.now();
-      if (performance.now() - busySince < Math.max(350, 4 * (stats.inferMs || 0))) return;
+      if (performance.now() - busySince < Math.max(350, 4 * (stats.inferMs || 0))) { if (!classic && PREFETCH && bmMs > PREFETCH_BM_MS) prefetch(pendingCaptureTs); return; }
     }
+    dropReady();
     if (video.videoWidth <= 0 || video.videoHeight <= 0) return;
     busy = true; busySince = performance.now(); sentSeq = frameSeq;
     const kind = active, ts = (lastTs = Math.max(captureTs ?? performance.now(), lastTs + 0.01));
     try {
-      const sc = scale[kind], vw = video.videoWidth, vh = video.videoHeight;
-      const w = Math.max(64, Math.round(vw * sc)), h = Math.max(64, Math.round(vh * sc));
       // 항상 GPU 하드웨어 가속 비트맵으로 무복사 전송
-      const bitmap = sc < 1 ? await createImageBitmap(video, { resizeWidth: w, resizeHeight: h, resizeQuality: "low" }) : await createImageBitmap(video);
+      const bitmap = await makeBitmap(kind);
       worker.postMessage({ type: "detect", kind, ts, bitmap }, [bitmap]);
     } catch (e) {
       busy = false;
@@ -238,7 +268,7 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
     get switching() { return !!(tune.hand.switching || tune.pose.switching); },
     /** 인식할 종류를 정함 ("hand" | "pose" | null). null이면 영상을 보내지 않아요 */
     setActive(kind) {
-      if (kind !== active) { active = kind; if (kind) { state[kind].fresh = false; stats.startedAt = performance.now(); } }
+      if (kind !== active) { dropReady(); active = kind; if (kind) { state[kind].fresh = false; stats.startedAt = performance.now(); } }
     },
     /** 모델 실행 옵션 동적 변경 (예: numHands 1 ↔ 2) */
     setOptions(kind, options) {
@@ -253,7 +283,7 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
     take(kind) { const s = state[kind]; if (!s.fresh) return null; s.fresh = false; return s.latest; },
     /** 마지막 결과 보기 (꺼내지 않음) */
     peek(kind) { return state[kind].latest; },
-    get stats() { return { ...stats, delegate: state[active]?.delegate ?? null, scale: active ? scale[active] : 1, path: active ? path[active] : "bitmap", tuning: active ? tune[active].phase === "measure" : false, tune: Object.fromEntries(["hand", "pose"].map((k) => [k, { phase: tune[k].phase, avgs: tune[k].avgs.map((v) => Math.round(v)), cur: cur[k] }])), broken }; },
+    get stats() { return { ...stats, bitmapMs: +bmMs.toFixed(1), delegate: state[active]?.delegate ?? null, scale: active ? scale[active] : 1, path: active ? path[active] : "bitmap", tuning: active ? tune[active].phase === "measure" : false, tune: Object.fromEntries(["hand", "pose"].map((k) => [k, { phase: tune[k].phase, avgs: tune[k].avgs.map((v) => Math.round(v)), cur: cur[k] }])), broken }; },
   };
   return api;
 }
