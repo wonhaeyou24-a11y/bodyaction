@@ -10,6 +10,7 @@ const suites = [
   ["test/punch.test.js", "샌드백 펀치 판정(헛펀치·연타)"],
   ["test/poses.test.js", "포즈 미믹(인식·혼동·난이도)"],
   ["test/costume.test.js", "커스튬 흔들림(스프링 관성)"],
+  ["test/modelpick.test.js", "몸 인식 모델(lite/full) 고르기 규칙"],
   ["test/jump.test.js", "러너 점프/앉기 판정(오인식 방지)"],
   ["test/armpunch.test.js", "샌드백 펀치·발차기 판정(몸 인식)"],
   ["test/character.test.js", "캐릭터 선택·저장·뼈대"],

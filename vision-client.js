@@ -13,6 +13,9 @@
 // 모델과 인식 방식은 같아서 결과(정확도)는 거의 같아요. 결과는 이 기기에 기억해서 다음부터는 재지 않고 바로 그 방법으로 시작하고,
 // 주소에 ?retune 을 붙이면 다시 재요. (시험용 ?tune 은 70ms 기준 없이 무조건 재 봐요)
 const TUNE_N = 14, TUNE_WARM = 2, TUNE_SLOW = (typeof location !== "undefined" && location.search.includes("tune")) ? 0 : 70, TUNE_GAIN = 0.8;
+import { POSE_LITE, POSE_FULL, MP, shouldTryFull, acceptFull, shouldDemote, readChoice } from "./modelpick.js?v=20261231_1100";
+const MODEL_KEY = "kk_pose_model";
+const POSE_FORCE = (() => { try { return new URLSearchParams(location.search).get("pose"); } catch { return null; } })();   // ?pose=lite / ?pose=full 로 강제
 const PREFETCH = !(typeof location !== "undefined" && location.search.includes("noprefetch"));   // 시험용: ?noprefetch 로 "미리 만들어 두기"를 끄고 비교해요
 const TUNE_FORCE = typeof location !== "undefined" && location.search.includes("tune");   // 시험용: 사람이 없어도 잰다
 // 🛡️ 고속 비동기 AI 파이프라인 (기본 활성화):
@@ -43,6 +46,7 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
   let active = null;              // 지금 인식할 종류: "hand" | "pose" | null(멈춤)
   let busy = false, busySince = 0, grab = null, grabCtx = null;
   let lastFrameTime = -1;
+  const mp = { phase: "watch", n: 0, sum: 0, liteAvg: 0, model: "lite", skip: 0, roll: 0, rollN: 0 };   // 몸 모델 고르기 상태
   let bmMs = 0;   // 영상을 비트맵으로 만드는 데 걸리는 시간(이동평균). 화면 그리기가 바쁜 컴퓨터에서만 커져요 → 그럴 때만 미리 만들어 둬요
   const PREFETCH_BM_MS = 6;
   let ready = null, prefetching = false;   // 미리 만들어 둔 다음 영상(비트맵): 인식하는 동안 다음 것을 준비해 두면 끝나자마자 바로 보내요
@@ -65,12 +69,46 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
     cur[kind] = { ...c }; scale[kind] = c.s; path[kind] = c.p;
     if (needInit && worker && initArgs[kind]) { tune[kind].switching = true; worker.postMessage({ type: "init", kind, ...initArgs[kind], cpu: c.cpu, replace: true }); }
   }
+  /** 몸 모델 바꾸기(lite ↔ full): 작업자가 새 모델을 만든 뒤 옛 것을 닫아요. 바뀌는 동안 결과는 무시해요 */
+  function switchPoseModel(model, why) {
+    if (!worker || !initArgs.pose) return;
+    mp.model = model; mp.n = 0; mp.sum = 0; mp.skip = 0; mp.roll = 0; mp.rollN = 0;
+    initArgs.pose.model = model === "full" ? POSE_FULL : POSE_LITE;
+    tune.pose.switching = true;
+    worker.postMessage({ type: "init", kind: "pose", ...initArgs.pose, cpu: cur.pose.cpu, replace: true });
+    console.info(`[몸 모델] ${model} 로 바꿔요 (${why})`);
+  }
+  function saveChoice(m) { try { localStorage.setItem(MODEL_KEY, JSON.stringify({ m, t: Date.now() })); } catch { /* 무시 */ } }
+  /** 속도 자동 선택이 끝난 뒤 매 결과마다 불러요 (몸 인식, 사람이 잡힌 결과만) */
+  function poseModelStep(inferMs) {
+    if (classic || POSE_FORCE || state.pose.delegate === "CPU" || !initArgs.pose) return;
+    if (mp.phase === "watch") {
+      mp.n++; mp.sum += inferMs;
+      if (mp.n >= MP.WATCH_N) {
+        mp.liteAvg = mp.sum / mp.n;
+        if (shouldTryFull(mp.liteAvg, mp.n)) { mp.phase = "trial"; switchPoseModel("full", `lite 평균 ${mp.liteAvg.toFixed(0)}ms로 여유가 있어서 full을 시험해 봐요`); }
+        else { mp.phase = "decided"; }                      // 여유가 없으면 시도하지 않아요 (느려질 수 있으니)
+      }
+    } else if (mp.phase === "trial") {
+      if (++mp.skip <= MP.TRIAL_WARM) return;
+      mp.n++; mp.sum += inferMs;
+      if (mp.n >= MP.TRIAL_N) {
+        const fullAvg = mp.sum / mp.n; mp.phase = "decided";
+        if (acceptFull(mp.liteAvg, fullAvg)) { saveChoice("full"); console.info(`[몸 모델] full 사용: lite ${mp.liteAvg.toFixed(0)}ms → full ${fullAvg.toFixed(0)}ms`); }
+        else { saveChoice("lite"); switchPoseModel("lite", `full이 ${fullAvg.toFixed(0)}ms로 기준보다 느려서 되돌려요`); }
+      }
+    } else if (mp.model === "full") {                       // full을 쓰는 중: 계속 느리면 lite로
+      mp.roll = mp.roll ? mp.roll * 0.95 + inferMs * 0.05 : inferMs; mp.rollN++;
+      if (shouldDemote(mp.roll, mp.rollN)) { saveChoice("lite"); mp.phase = "decided"; switchPoseModel("lite", `full이 계속 느려서(${mp.roll.toFixed(0)}ms) 되돌려요`); }
+    }
+  }
   // 사람/손이 실제로 잡힌 결과만 재요 (아무도 없을 때는 인식이 훨씬 빨라서 그때 재면 "충분히 빠르다"고 잘못 판단해요 — 실제 사고)
   // 또 이미 "충분히 빠르다"고 정했는데 나중에 계속 느리면(최근 40번 평균 100ms 넘게) 한 번 다시 재요.
   function tuneResult(kind, inferMs, hasTarget) {
     const t = tune[kind];
     if (!inferMs || (!hasTarget && !TUNE_FORCE) || t.switching) return;
     if (t.phase === "done") {
+      if (kind === "pose") poseModelStep(inferMs);
       t.roll = t.roll ? t.roll * 0.95 + inferMs * 0.05 : inferMs; t.rollN = (t.rollN || 0) + 1;
       if (t.rollN >= 40 && t.roll > 100 && (t.restarts || 0) < 1 && !(typeof location !== "undefined" && location.search.includes("notune"))) {
         t.restarts = (t.restarts || 0) + 1; t.phase = "measure"; t.i = 0; t.avgs = []; t.n = 0; t.sum = 0; t.skip = 0;
@@ -133,6 +171,10 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
       waiters[m.kind].splice(0).forEach((w) => w.resolve(true));
     } else if (m.type === "error") {
       console.warn(`AI 작업자 모델 준비 실패(${m.kind}):`, m.msg);
+      if (tune[m.kind].switching) {                                       // 모델/방법을 바꾸다 실패: 쓰던 것(옛 모델)이 그대로 남아 있어요
+        tune[m.kind].switching = false;
+        if (m.kind === "pose" && mp.model === "full") { mp.model = "lite"; mp.phase = "decided"; initArgs.pose.model = POSE_LITE; saveChoice("lite"); }
+      }
       waiters[m.kind].splice(0).forEach((w) => w.resolve(false));
     } else if (m.type === "result") {
       busy = false;
@@ -169,6 +211,11 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
 
   /** 작업자에서 모델 준비. 성공하면 true, 안 되면 false (그때는 예전 방식을 쓰면 돼요) */
   function ensure(kind, { model, options = {}, cpu = false, timeoutMs = 45000 } = {}) {
+    if (kind === "pose" && !classic) {                       // 저장된 선택/주소 지정이 있으면 그 모델로 시작해요
+      const choice = POSE_FORCE === "full" || POSE_FORCE === "lite" ? POSE_FORCE : (() => { try { return readChoice(localStorage.getItem(MODEL_KEY)); } catch { return null; } })();
+      if (choice === "full") { model = POSE_FULL; mp.model = "full"; mp.phase = "decided"; mp.roll = 0; }
+      else if (choice === "lite") { model = POSE_LITE; mp.phase = "decided"; }
+    }
     initArgs[kind] = { model, options };
     const pref = classic ? null : readPref(kind);
     if (pref) { if (pref.cpu) cpu = true; scale[kind] = pref.s; path[kind] = pref.p; }       // 이 기기에서 재 둔 가장 빠른 방법으로 시작
@@ -283,7 +330,7 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
     take(kind) { const s = state[kind]; if (!s.fresh) return null; s.fresh = false; return s.latest; },
     /** 마지막 결과 보기 (꺼내지 않음) */
     peek(kind) { return state[kind].latest; },
-    get stats() { return { ...stats, bitmapMs: +bmMs.toFixed(1), delegate: state[active]?.delegate ?? null, scale: active ? scale[active] : 1, path: active ? path[active] : "bitmap", tuning: active ? tune[active].phase === "measure" : false, tune: Object.fromEntries(["hand", "pose"].map((k) => [k, { phase: tune[k].phase, avgs: tune[k].avgs.map((v) => Math.round(v)), cur: cur[k] }])), broken }; },
+    get stats() { return { ...stats, poseModel: mp.model, poseModelPhase: mp.phase + ":" + mp.n, bitmapMs: +bmMs.toFixed(1), delegate: state[active]?.delegate ?? null, scale: active ? scale[active] : 1, path: active ? path[active] : "bitmap", tuning: active ? tune[active].phase === "measure" : false, tune: Object.fromEntries(["hand", "pose"].map((k) => [k, { phase: tune[k].phase, avgs: tune[k].avgs.map((v) => Math.round(v)), cur: cur[k] }])), broken }; },
   };
   return api;
 }
