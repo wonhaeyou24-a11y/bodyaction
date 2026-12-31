@@ -9,8 +9,16 @@
 //         { type: "detect", kind, ts, bitmap }            (bitmap은 ImageBitmap, 소유권이 넘어옴)
 //   보냄  { type: "ready",  kind, delegate }  |  { type: "error", kind, msg }
 //         { type: "result", kind, ts, landmarks, inferMs }
+// 라이브러리·모델은 사이트에 같이 들어 있는 파일(assets/mediapipe)을 먼저 쓰고, 안 되면 인터넷(CDN)에서 받아요 → 인터넷이 없어도 처음부터 실행돼요
 const BUNDLE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const LOCAL = new URL("./assets/mediapipe/", self.location.href).href;
+const LOCAL_BUNDLE = LOCAL + "vision_bundle.mjs", LOCAL_WASM = LOCAL + "wasm";
+const LOCAL_MODELS = {   // 인터넷 주소 → 같이 들어 있는 파일
+  "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task": LOCAL + "hand_landmarker.task",
+  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task": LOCAL + "pose_landmarker_lite.task",
+};
+let local = true;   // 한 번 실패하면 이후엔 인터넷만 써요
 
 let lib = null, fileset = null;
 const tasks = {};      // kind -> landmarker
@@ -21,19 +29,20 @@ self.onmessage = async (e) => {
   if (m.type === "init") {
     try {
       if (tasks[m.kind] && !m.replace) { self.postMessage({ type: "ready", kind: m.kind, delegate: tasks[m.kind].__delegate }); return; }
-      lib ??= await import(BUNDLE);
-      fileset ??= await lib.FilesetResolver.forVisionTasks(WASM);
+      if (!lib) { try { if (!local) throw 0; lib = await import(LOCAL_BUNDLE); fileset = await lib.FilesetResolver.forVisionTasks(LOCAL_WASM); } catch { local = false; lib = await import(BUNDLE); fileset = await lib.FilesetResolver.forVisionTasks(WASM); } }
       const Cls = m.kind === "pose" ? lib.PoseLandmarker : lib.HandLandmarker;
-      const opts = (delegate) => ({ baseOptions: { modelAssetPath: m.model, delegate }, runningMode: "VIDEO", ...m.options });
+      const opts = (delegate, model) => ({ baseOptions: { modelAssetPath: model, delegate }, runningMode: "VIDEO", ...m.options });
+      let src = "cdn";
+      const make = async (delegate) => { const loc = local && LOCAL_MODELS[m.model]; if (loc) { try { const t = await Cls.createFromOptions(fileset, opts(delegate, loc)); src = "local"; return t; } catch { /* 같이 든 파일이 없으면 인터넷에서 */ } } src = "cdn"; return Cls.createFromOptions(fileset, opts(delegate, m.model)); };
       let delegate = m.cpu ? "CPU" : "GPU", task;
-      try { task = await Cls.createFromOptions(fileset, opts(delegate)); }
-      catch { delegate = "CPU"; task = await Cls.createFromOptions(fileset, opts("CPU")); }   // GPU가 안 되면 CPU로
+      try { task = await make(delegate); }
+      catch { delegate = "CPU"; task = await make("CPU"); }   // GPU가 안 되면 CPU로
       task.__delegate = delegate;
       const old = tasks[m.kind];
       tasks[m.kind] = task;                    // replace(속도 자동 선택으로 GPU↔CPU 바꿀 때): 새 모델로 바꾼 뒤 옛 모델은 닫아요
       lastTs[m.kind] = 0;
       if (old && m.replace) { try { old.close(); } catch { /* 무시 */ } }
-      self.postMessage({ type: "ready", kind: m.kind, delegate, replaced: !!m.replace });
+      self.postMessage({ type: "ready", kind: m.kind, delegate, replaced: !!m.replace, src: (local ? "local" : "cdn") + "/" + src });
     } catch (err) {
       self.postMessage({ type: "error", kind: m.kind, msg: String(err?.message || err) });
     }

@@ -140,7 +140,7 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
     if (broken) return null;
     if (!worker) {
       try {
-        worker = new Worker(new URL("./vision-worker.js?v=20261018_0900", import.meta.url));   // 일반(classic) 작업자
+        worker = new Worker(new URL("./vision-worker.js?v=20261231_1210", import.meta.url));   // 일반(classic) 작업자
         worker.onmessage = onMessage;
         worker.onerror = (e) => { console.warn("AI 작업자 오류 - 예전 방식으로 전환:", e.message); fail("작업자 오류"); };
       } catch (e) { console.warn("AI 작업자를 만들 수 없어요:", e); broken = true; return null; }
@@ -159,7 +159,7 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
   function onMessage(e) {
     const m = e.data;
     if (m.type === "ready") {
-      state[m.kind].ready = true; state[m.kind].delegate = m.delegate;
+      state[m.kind].ready = true; state[m.kind].delegate = m.delegate; state[m.kind].src = m.src;
       const t = tune[m.kind];
       if (m.replaced) { t.switching = false; t.skip = 0; t.n = 0; t.sum = 0; }                        // CPU/GPU 바꾼 뒤: 새 방법으로 다시 재기 시작
       else if (t.phase === "wait") {
@@ -330,7 +330,7 @@ export function createVisionClient({ video, classic = CLASSIC_ENGINE }) {
     take(kind) { const s = state[kind]; if (!s.fresh) return null; s.fresh = false; return s.latest; },
     /** 마지막 결과 보기 (꺼내지 않음) */
     peek(kind) { return state[kind].latest; },
-    get stats() { return { ...stats, poseModel: mp.model, poseModelPhase: mp.phase + ":" + mp.n, bitmapMs: +bmMs.toFixed(1), delegate: state[active]?.delegate ?? null, scale: active ? scale[active] : 1, path: active ? path[active] : "bitmap", tuning: active ? tune[active].phase === "measure" : false, tune: Object.fromEntries(["hand", "pose"].map((k) => [k, { phase: tune[k].phase, avgs: tune[k].avgs.map((v) => Math.round(v)), cur: cur[k] }])), broken }; },
+    get stats() { return { ...stats, source: active ? state[active].src : null, poseModel: mp.model, poseModelPhase: mp.phase + ":" + mp.n, bitmapMs: +bmMs.toFixed(1), delegate: state[active]?.delegate ?? null, scale: active ? scale[active] : 1, path: active ? path[active] : "bitmap", tuning: active ? tune[active].phase === "measure" : false, tune: Object.fromEntries(["hand", "pose"].map((k) => [k, { phase: tune[k].phase, avgs: tune[k].avgs.map((v) => Math.round(v)), cur: cur[k] }])), broken }; },
   };
   return api;
 }

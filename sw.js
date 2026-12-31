@@ -81,6 +81,7 @@ self.addEventListener("fetch", (event) => {
   const u = new URL(req.url);
   if (u.searchParams.has("bench") || u.searchParams.has("nosw")) return;             // 시험용 주소는 건드리지 않아요
   if (u.origin === location.origin) {
+    if (/\/assets\/mediapipe\//.test(u.pathname)) return void event.respondWith(cacheFirst(req));   // 인식 라이브러리·모델(바뀌지 않는 큰 파일): 한 번 받으면 계속 저장본 사용
     if (/\.(mp3|ogg|wav|m4a)$/i.test(u.pathname)) return void event.respondWith(audio(req, event));
     if (/\.(png|jpe?g|webp|gif|svg|ico|woff2?)$/i.test(u.pathname)) return void event.respondWith(staleWhileRevalidate(req));
     return void event.respondWith(networkFirst(req));

@@ -107,3 +107,8 @@ node test/run-all.js              # 아래 묶음을 한 번에 실행 (하나�
 - full 시험 20번 평균이 28ms 이하이고 lite의 3.2배 이내면 쓰고(저장), 아니면 바로 lite로 되돌려요(14일 동안 다시 시험 안 함). full을 쓰다가 계속 45ms를 넘으면 lite로 돌아가요. 모델을 못 받으면 lite 유지.
 - 주소로 강제: `?pose=lite` / `?pose=full`. 예전 방식(`?engine=classic`)에서는 쓰지 않아요. 저장 위치: localStorage `kk_pose_model`.
 - 상단 표시줄에 "몸 full모델", 녹화 stats에 `poseModel`이 나와요. 시험: `node test/modelpick.test.js`.
+
+## 인식 라이브러리·모델 같이 두기 (assets/mediapipe)
+- `vision_bundle.mjs`, `wasm/vision_wasm_internal.*`(MediaPipe tasks-vision 0.10.14), `hand_landmarker.task`, `pose_landmarker_lite.task`를 사이트에 같이 넣었어요(약 23MB). 작업자가 이 파일을 먼저 쓰고, 없거나 실패하면 예전처럼 인터넷(jsdelivr·Google)에서 받아요. 그래서 외부 서버가 느리거나 막혀도 인식이 시작돼요.
+- 서비스 워커는 이 폴더를 "한 번 받으면 저장본 계속 사용"(cache-first)으로 다뤄요. full 몸 모델은 크기 때문에 같이 넣지 않고, 쓰게 될 때 인터넷에서 받아 저장해요.
+- 확인: 게임 화면 stats의 `source`가 `local/local`이면 같이 둔 파일을 쓰는 거예요(`cdn/cdn`이면 인터넷). 예전엔 쓰이지 않던 `assets/music/*.ogg` 4개(약 17MB)는 지웠어요(게임은 mp3만 써요).
